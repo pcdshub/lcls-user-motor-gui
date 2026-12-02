@@ -51,25 +51,37 @@ def hardware_prefix_for_coe(prefix_name, hardware_id, hardware_channel):
     Parameters
     ----------
     prefix_name : str
-        Base PV prefix.
+        Base PV prefix (e.g., "RIX:UM1").
     hardware_id : str
-        Normalized hardware ID.
+        Hardware ID with slot (e.g., "EL7062_1").
     hardware_channel : str
-        Normalized hardware channel fallback.
+        Hardware channel from SelG:MAIN_RBV (e.g., "01").
 
     Returns
     -------
     str
-        Matching hardware prefix, or the full hardware prefix fallback.
-    """
-    hardware_type, separator, hardware_instance_num = hardware_id.partition("_")
-    if separator:
-        hardware_instance_num = normalize_hardware_channel(
-            hardware_instance_num, hardware_channel
-        )
-        return f"{prefix_name}:{hardware_type}:{hardware_instance_num}"
+        COE prefix for matching COE parameters
+        (e.g., "RIX:UM1:EL7062:01:COE:01").
 
-    return f"{prefix_name}:{hardware_id}:{hardware_channel}"
+    Examples
+    --------
+    >>> hardware_prefix_for_coe("RIX:UM1", "EL7062_1", "01")
+    "RIX:UM1:EL7062:01:COE:01"
+
+    >>> hardware_prefix_for_coe("RIX:UM1", "EL5042_2", "02")
+    "RIX:UM1:EL5042:02:COE:02"
+    """
+    hardware_type, separator, hardware_slot = hardware_id.partition("_")
+    if separator:
+        hardware_slot_padded = normalize_hardware_channel(
+            hardware_slot, hardware_channel
+        )
+        hardware_channel_padded = normalize_hardware_channel(
+            hardware_channel, hardware_channel
+        )
+        return f"{prefix_name}:{hardware_type}:{hardware_slot_padded}:COE:{hardware_channel_padded}"
+
+    return f"{prefix_name}:{hardware_id}:{hardware_channel}:COE:{hardware_channel}"
 
 
 def remove_name_rbv(pv_name):

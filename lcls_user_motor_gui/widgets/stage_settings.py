@@ -1,6 +1,7 @@
 import re
 from pathlib import Path
 
+from epics import caget
 from pcdsutils.qt.designer_display import DesignerDisplay
 from qtpy.QtWidgets import (
     QCheckBox,
@@ -21,6 +22,11 @@ from ..save_and_restore import (
     put_live_config,
 )
 from .filtered_list import FilteredListWidget
+from .normalize import (
+    hardware_prefix_for_coe,
+    normalize_hardware_channel,
+    normalize_hardware_id,
+)
 
 
 class StageSettings(DesignerDisplay, QDialog):
@@ -263,8 +269,189 @@ class StageSettings(DesignerDisplay, QDialog):
                         return match.group(0)
         return None
 
+    def get_linked_drive_id(self, axis_index: int) -> str | None:
+        """Get the hardware ID of the drive linked to an axis."""
+        drive_id_pv = f"{self.user_input_widget.prefixName}:AXIS:0{axis_index + 1}:SelG:DRV:Id_RBV"
+        try:
+            drive_id = caget(drive_id_pv, as_string=True)
+            self.logger.debug(f"Linked drive for axis {axis_index}: {drive_id}")
+            return drive_id if drive_id and drive_id != "None" else None
+        except Exception as e:
+            self.logger.warning(f"Failed to get linked drive: {e}")
+            return None
+
+    def get_linked_drive_channel(self, axis_index: int) -> str:
+        """Get the hardware channel of the drive linked to an axis."""
+        drive_chan_pv = f"{self.user_input_widget.prefixName}:AXIS:0{axis_index + 1}:SelG:DRV:MAIN_RBV"
+        try:
+            channel = caget(drive_chan_pv, as_string=True)
+            normalized = normalize_hardware_channel(channel, f"{axis_index + 1:02}")
+            self.logger.debug(
+                f"Linked drive channel for axis {axis_index}: {normalized}"
+            )
+            return normalized
+        except Exception as e:
+            self.logger.warning(f"Failed to get linked drive channel: {e}")
+            return f"{axis_index + 1:02}"
+
+    def get_linked_encoder_id(self, axis_index: int) -> str | None:
+        """Get the hardware ID of the encoder linked to an axis."""
+        enc_id_pv = f"{self.user_input_widget.prefixName}:AXIS:0{axis_index + 1}:SelG:ENC:Id_RBV"
+        try:
+            enc_id = caget(enc_id_pv, as_string=True)
+            self.logger.debug(f"Linked encoder for axis {axis_index}: {enc_id}")
+            return enc_id if enc_id and enc_id != "None" else None
+        except Exception as e:
+            self.logger.warning(f"Failed to get linked encoder: {e}")
+            return None
+
+    def get_linked_encoder_channel(self, axis_index: int) -> str:
+        """Get the hardware channel of the encoder linked to an axis."""
+        enc_chan_pv = f"{self.user_input_widget.prefixName}:AXIS:0{axis_index + 1}:SelG:ENC:MAIN_RBV"
+        try:
+            channel = caget(enc_chan_pv, as_string=True)
+            normalized = normalize_hardware_channel(channel, f"{axis_index + 1:02}")
+            self.logger.debug(
+                f"Linked encoder channel for axis {axis_index}: {normalized}"
+            )
+            return normalized
+        except Exception as e:
+            self.logger.warning(f"Failed to get linked encoder channel: {e}")
+            return f"{axis_index + 1:02}"
+
+    def get_coe_pvs_for_hardware(
+        self, hardware_id: str, hardware_channel: str, prefix_key: str = "coe_prefix"
+    ) -> tuple[str, list[tuple[str, str]]]:
+        """
+        Get COE PV pairs (goal, readback) for a hardware device.
+
+        Returns tuple of (coe_prefix, pv_data) where pv_data contains (setpoint, readback)
+        tuples using template format with parameter name only.
+
+        Args:
+            hardware_id: Hardware ID with slot (e.g., "EL7062_1")
+            hardware_channel: Hardware channel number (e.g., "01")
+            prefix_key: Template variable name to use in placeholders (e.g., "drive_coe_prefix")
+
+        Example:
+            ("RIX:UM1:EL7062:01:COE:01", [("${drive_coe_prefix}:AppDel:Goal", "${drive_coe_prefix}:AppDel:Val_RBV")])
+        """
+        if not hardware_id:
+            return "", []
+
+        data = []
+        # Normalize hardware ID and construct COE prefix (e.g., "RIX:UM1:EL7062:01:COE:01")
+        normalized_id = normalize_hardware_id(hardware_id)
+        coe_prefix = hardware_prefix_for_coe(
+            self.user_input_widget.prefixName, normalized_id, hardware_channel
+        )
+
+        # Exclude DG (diagnostic) parameters: (?!.*:DG:)
+        coe_pattern = re.compile(f"{re.escape(coe_prefix)}:(?!.*:DG:)[^:]+:Name_RBV$")
+
+        self.logger.debug(f"Looking for COE PVs matching: {coe_pattern.pattern}")
+        self.logger.debug(
+            f"Total PVs in coeList: {len(self.user_input_widget.coeList)}"
+        )
+
+        for pv in self.user_input_widget.coeList:
+            if coe_pattern.search(pv):
+                self.logger.debug(f"Found matching COE PV: {pv}")
+                coe_pv_base = pv.removesuffix(":Name_RBV")
+                # Extract parameter name (everything after prefix)
+                param_part = coe_pv_base[len(coe_prefix) :]  # e.g., ":AppDel"
+                # Check if parameter is writable (not fixed/readonly)
+                acc_pv = f"{coe_pv_base}:Acc_RBV"
+                if not self.user_input_widget.is_fixed_readonly(acc_pv):
+                    # Store as template using the specified prefix_key
+                    data.append(
+                        (
+                            f"${{{prefix_key}}}{param_part}:Goal",
+                            f"${{{prefix_key}}}{param_part}:Val_RBV",
+                        )
+                    )
+                    self.logger.debug(f"Added writable COE param: {param_part}")
+                else:
+                    self.logger.debug(f"Skipped read-only COE param: {param_part}")
+
+        self.logger.info(
+            f"Found {len(data)} writable COE parameters for {hardware_id} at {coe_prefix}"
+        )
+        return coe_prefix, data
+
+    def build_coe_config(self, axis_index: int, axis_name: str) -> PVConfig | None:
+        """
+        Build a config containing COE parameters for linked drive and encoder.
+
+        Returns None if no COE parameters found.
+        Stores drive_coe_prefix and encoder_coe_prefix in metadata (same value if identical).
+        """
+        data = []
+        drive_coe_prefix = None
+        encoder_coe_prefix = None
+
+        # Get COE params for linked drive
+        drive_id = self.get_linked_drive_id(axis_index)
+        self.logger.debug(f"Retrieved drive_id: {drive_id}")
+        if drive_id:
+            drive_channel = self.get_linked_drive_channel(axis_index)
+            self.logger.info(
+                f"Including COE params for drive: {drive_id} channel {drive_channel}"
+            )
+            drive_coe_prefix, drive_coe_data = self.get_coe_pvs_for_hardware(
+                drive_id, drive_channel, prefix_key="drive_coe_prefix"
+            )
+            self.logger.debug(f"Got {len(drive_coe_data)} drive COE params")
+            data.extend(drive_coe_data)
+        else:
+            self.logger.debug("No drive linked to this axis")
+
+        # Get COE params for linked encoder
+        enc_id = self.get_linked_encoder_id(axis_index)
+        self.logger.debug(f"Retrieved enc_id: {enc_id}")
+        if enc_id:
+            enc_channel = self.get_linked_encoder_channel(axis_index)
+            self.logger.info(
+                f"Including COE params for encoder: {enc_id} channel {enc_channel}"
+            )
+            encoder_coe_prefix, enc_coe_data = self.get_coe_pvs_for_hardware(
+                enc_id, enc_channel, prefix_key="encoder_coe_prefix"
+            )
+            self.logger.debug(f"Got {len(enc_coe_data)} encoder COE params")
+            data.extend(enc_coe_data)
+        else:
+            self.logger.debug("No encoder linked to this axis")
+
+        if not data:
+            self.logger.info("No linked drive/encoder or no writable COE parameters")
+            return None
+
+        self.logger.info(f"Built COE config with {len(data)} total PV pairs")
+
+        # Build metadata with COE prefixes
+        metadata = {
+            "axis": axis_name,
+            "axis_index": axis_index + 1,
+            "drive_id": drive_id or "None",
+            "encoder_id": enc_id or "None",
+        }
+
+        # Store COE prefixes (always store both explicitly)
+        if drive_coe_prefix:
+            metadata["drive_coe_prefix"] = drive_coe_prefix
+        if encoder_coe_prefix:
+            metadata["encoder_coe_prefix"] = encoder_coe_prefix
+
+        return PVConfig(
+            name=f"{axis_name} COE",
+            desc=f"COE parameters for {axis_name} linked drive and encoder",
+            schema_ver=0,
+            metadata=metadata,
+            data=data,
+        )
+
     def axis_to_toml(self):
-        """Save live writable NC values for the selected axis to a TOML config."""
+        """Save live NC and COE values for the selected axis to a TOML config."""
         axis_index = self.axis_dropdown.currentIndex()
         if axis_index < 0:
             QMessageBox.warning(self, "No axis selected", "Select an axis first.")
@@ -272,9 +459,20 @@ class StageSettings(DesignerDisplay, QDialog):
 
         axis_name = self.user_input_widget.axis[axis_index]
         axis_prefix = f"{self.user_input_widget.prefixName}:MMS:{axis_index + 1:02}:NC:"
+        self.logger.info(f"Saving config for axis {axis_index} ({axis_name})")
+
+        # Get NC parameters
         pv_config = self.get_axis_pv_config(axis_index, axis_name, axis_prefix)
         if pv_config is None:
             return
+
+        # Get COE parameters for linked drive and encoder
+        self.logger.info(f"Building COE config for axis {axis_index}")
+        coe_config = self.build_coe_config(axis_index, axis_name)
+        if coe_config:
+            self.logger.info(f"COE config built with {len(coe_config.data)} PV pairs")
+        else:
+            self.logger.info("No COE config built")
 
         filename, _ = QFileDialog.getSaveFileName(
             self,
@@ -285,11 +483,56 @@ class StageSettings(DesignerDisplay, QDialog):
         if not filename:
             return
 
+        # Get live NC config
         config = get_live_config(
             pv_config,
             macros={"axis_prefix": axis_prefix},
             as_template=True,
         )
+
+        # If COE config exists, add COE data to the main config
+        if coe_config is not None:
+            # Build macros for COE prefixes
+            coe_macros = {}
+            if coe_config.metadata.get("drive_coe_prefix"):
+                coe_macros["drive_coe_prefix"] = coe_config.metadata["drive_coe_prefix"]
+            if coe_config.metadata.get("encoder_coe_prefix"):
+                coe_macros["encoder_coe_prefix"] = coe_config.metadata[
+                    "encoder_coe_prefix"
+                ]
+
+            # Get COE config with values, using COE prefix macros for template substitution
+            coe_live_config = get_live_config(
+                coe_config, macros=coe_macros, as_template=True
+            )
+            self.logger.info(
+                f"Saving {len(config.data)} NC params and {len(coe_live_config.data)} COE params"
+            )
+            # Combine NC and COE data into one config
+            combined_data = list(config.data) + list(coe_live_config.data)
+            combined_metadata = {**config.metadata}
+            if coe_config.metadata.get("drive_id"):
+                combined_metadata["drive_id"] = coe_config.metadata["drive_id"]
+            if coe_config.metadata.get("encoder_id"):
+                combined_metadata["encoder_id"] = coe_config.metadata["encoder_id"]
+            if coe_config.metadata.get("drive_coe_prefix"):
+                combined_metadata["drive_coe_prefix"] = coe_config.metadata[
+                    "drive_coe_prefix"
+                ]
+            if coe_config.metadata.get("encoder_coe_prefix"):
+                combined_metadata["encoder_coe_prefix"] = coe_config.metadata[
+                    "encoder_coe_prefix"
+                ]
+            config = ValueConfig(
+                name=config.name,
+                desc=f"{config.desc}; COE parameters for linked hardware",
+                schema_ver=config.schema_ver,
+                metadata=combined_metadata,
+                data=combined_data,
+            )
+        else:
+            self.logger.info(f"Saving {len(config.data)} NC params (no linked COE)")
+
         config_to_file(filename, config)
         self.user_input_widget.load_configs()
         self.load_configs_from_user_input()

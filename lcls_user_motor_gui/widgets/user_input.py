@@ -106,6 +106,7 @@ class UserInputWindow(DesignerDisplay, QWidget):
         self.loaded_config_path = "/reg/g/pcds/pyps/apps/user_motor_gui/stage_configs"
         self.loaded_configs = {}
         self.ncList = []
+        self.coeList = []
         self.stage_configs_widget = FilteredListWidget(self.stage_configs)
         self.stage_configs.layout().addWidget(self.stage_configs_widget)
 

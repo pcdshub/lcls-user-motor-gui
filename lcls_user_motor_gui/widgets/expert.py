@@ -108,9 +108,9 @@ class ExpertWindow(DesignerDisplay, QWidget):
     expert_drive_filter: QGroupBox
     expert_encoder_filter: QGroupBox
 
-    expert_nc_filter_list: QGroupBox
-    expert_coe_drive_filter_list: QGroupBox
-    expert_coe_encoder_filter_list: QGroupBox
+    expert_nc_filter_list: QListWidget
+    expert_coe_drive_filter_list: QListWidget
+    expert_coe_encoder_filter_list: QListWidget
     # nc_groupbox: QGroupBox
 
     def __init__(self, main_window, parent=None, logger=None):
@@ -269,7 +269,9 @@ class ExpertWindow(DesignerDisplay, QWidget):
         self.logger.debug(f"hardwareID after split: {hardwareID}")
         self.logger.debug(f"hardware channel: {hardware_channel}")
 
-        formatted_drive_string = f"{hardware_prefix_for_coe(self.prefixName, hardwareID, hardware_channel)}:COE:{hardware_channel}"
+        formatted_drive_string = hardware_prefix_for_coe(
+            self.prefixName, hardwareID, hardware_channel
+        )
         string_drive_regex = (
             f"{re.escape(formatted_drive_string)}:(?!.*:DG:)[^:]+:Name_RBV"
         )
@@ -333,7 +335,9 @@ class ExpertWindow(DesignerDisplay, QWidget):
         self.logger.debug(f"hardware ID after normalize: {hardwareID}")
         self.logger.debug(f"hardware Chan after normalize: {hardware_channel}")
 
-        formatted_drive_string = f"{hardware_prefix_for_coe(self.prefixName, hardwareID, hardware_channel)}:COE:{hardware_channel}"
+        formatted_drive_string = hardware_prefix_for_coe(
+            self.prefixName, hardwareID, hardware_channel
+        )
         self.logger.debug(f"formatted_drive_string: {formatted_drive_string}")
         # Filter out COE DG PVs
         string_enc_regex = (
